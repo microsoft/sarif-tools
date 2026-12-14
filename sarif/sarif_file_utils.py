@@ -100,11 +100,64 @@ def read_result_location(result) -> Tuple[str, str]:
     return (file_path, line_number)
 
 
+def _resolve_tool_component(result, run):
+    """
+    Resolve the tool component (driver or one extension) a result's rule
+    reference points at, per SARIF 2.1.0 reportingDescriptorReference /
+    toolComponentReference (§3.54).
+
+    Returns (component, explicitly_targeted):
+      - No ``rule.toolComponent``: the driver, explicitly_targeted=False.
+      - ``toolComponent.index`` present: that extension if in range, else
+        (None, True) — an explicit but unresolvable target must not fall
+        back to the driver's rules (extension index 0 would collide with
+        driver index 0).
+      - ``toolComponent.guid``/``name``: driver first, then extensions;
+        unmatched yields (None, True).
+      - ``toolComponent`` present but empty: treated as targeted-but-
+        unresolvable (None, True) rather than silently assuming the driver.
+    """
+    tool = run.get("tool", {}) if isinstance(run, dict) else {}
+    driver = tool.get("driver", {}) or {}
+    extensions = tool.get("extensions") or []
+
+    rule = result.get("rule") if isinstance(result, dict) else None
+    tool_component = rule.get("toolComponent") if isinstance(rule, dict) else None
+    if tool_component is None:
+        return driver, False
+    if not isinstance(tool_component, dict):
+        return None, True
+
+    tc_index = tool_component.get("index")
+    if tc_index is not None:
+        if isinstance(tc_index, int) and not isinstance(tc_index, bool) \
+                and 0 <= tc_index < len(extensions):
+            return extensions[tc_index], True
+        return None, True
+
+    tc_guid = tool_component.get("guid")
+    tc_name = tool_component.get("name")
+    if tc_guid is not None or tc_name is not None:
+        for component in [driver] + list(extensions):
+            if tc_guid is not None and component.get("guid") == tc_guid:
+                return component, True
+            if tc_name is not None and component.get("name") == tc_name:
+                return component, True
+        return None, True
+
+    return None, True
+
+
 def read_result_rule(result, run) -> Tuple[Union[dict, None], int]:
     """
     Returns the corresponding rule object for the specified result, plus its index
     in the rules array. Follows the rules at
     https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html#_Toc141790895
+
+    The rule reference may carry a ``toolComponent`` selecting the driver or
+    one of ``tool.extensions`` (§3.54); the component is resolved first and
+    the rule is looked up only in that component's ``rules``. An explicit
+    but unresolvable component never falls back to the driver's rules.
     """
     ruleIndex = result.get("ruleIndex")
     ruleId = result.get("ruleId")
@@ -117,15 +170,26 @@ def read_result_rule(result, run) -> Tuple[Union[dict, None], int]:
         if ruleId is None:
             ruleId = rule.get("id")
 
-    rules = run.get("tool", {}).get("driver", {}).get("rules", [])
+    component, _explicitly_targeted = _resolve_tool_component(result, run)
+    if component is None:
+        # Explicit toolComponent that cannot be resolved: do not borrow a
+        # rule (or its default level) from the driver or another extension.
+        return (None, -1)
 
-    if ruleIndex is not None and ruleIndex >= 0 and ruleIndex < len(rules):
+    rules = component.get("rules", []) or []
+
+    # Index lookup comes first within the selected component; an
+    # out-of-range index there falls through only to an id lookup within
+    # that same component, never to another component's rules.
+    if ruleIndex is not None and isinstance(ruleIndex, int) \
+            and not isinstance(ruleIndex, bool) \
+            and 0 <= ruleIndex < len(rules):
         return (rules[ruleIndex], ruleIndex)
 
     if ruleId:
-        for i, rule in enumerate(rules):
-            if rule.get("id") == ruleId:
-                return (rule, i)
+        for i, candidate in enumerate(rules):
+            if candidate.get("id") == ruleId:
+                return (candidate, i)
 
     return (None, -1)
 
