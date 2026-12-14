@@ -10,7 +10,9 @@ import copy
 import datetime
 import json
 import os
+import shutil
 import tempfile
+import uuid
 
 import jsonschema
 import pytest
@@ -298,3 +300,215 @@ def test_codeclimate_mixed_results_are_all_retained():
         int(fingerprint, 16)
     assert outputs[0] == outputs[1]
     assert sarif == snapshot
+
+
+# ---------------------------------------------------------------------------
+# Extension toolComponent resolution (SARIF 2.1.0 §3.54)
+#
+# Reviewer case on 10e3041: driver rule DRIVER001 (note) and extension rule
+# PLUGIN001 (error) both sit at index 0. A result referencing the extension
+# only via rule.toolComponent must resolve ID and default severity from the
+# extension, not from the driver.
+# ---------------------------------------------------------------------------
+
+DRIVER_NAME = "MyDriverTool"
+EXTENSION_NAME = "MyPlugin"
+DRIVER_GUID = "123e4567-e89b-42d3-a456-426614174000"
+EXTENSION_GUID = "123e4567-e89b-42d3-a456-426614174001"
+
+
+def _driver_extension_run(results):
+    return {
+        "tool": {
+            "driver": {
+                "name": DRIVER_NAME,
+                "guid": DRIVER_GUID,
+                "rules": [
+                    {
+                        "id": "DRIVER001",
+                        "defaultConfiguration": {"level": "note"},
+                    }
+                ],
+            },
+            "extensions": [
+                {
+                    "name": EXTENSION_NAME,
+                    "guid": EXTENSION_GUID,
+                    "rules": [
+                        {
+                            "id": "PLUGIN001",
+                            "defaultConfiguration": {"level": "error"},
+                        }
+                    ],
+                }
+            ],
+        },
+        "results": results,
+    }
+
+
+def _driver_extension_file(results):
+    return sarif_file.SarifFile(
+        "driver-extension",
+        {
+            "version": "2.1.0",
+            "$schema": SCHEMA_URI,
+            "runs": [_driver_extension_run(results)],
+        },
+        mtime=datetime.datetime.now(),
+    )
+
+
+def _extension_result(rule_ref, **extra):
+    result = {
+        "message": {"text": "extension finding"},
+        "locations": [
+            {
+                "physicalLocation": {
+                    "artifactLocation": {"uri": URI},
+                    "region": {"startLine": 10},
+                }
+            }
+        ],
+        "rule": rule_ref,
+    }
+    result.update(extra)
+    return result
+
+
+def _codeclimate_issues_from_run(run):
+    """Run a single-run SARIF dict through the codeclimate operation.
+
+    Uses a uniquely named directory beside this test file instead of the
+    system temp area so the test also runs under restricted sandboxes
+    where tempfile cleanup is denied; the directory is always removed.
+    """
+    sarif_input = sarif_file.SarifFileSet()
+    sarif_input.files.append(
+        sarif_file.SarifFile("INPUT_SARIF", run, mtime=datetime.datetime.now())
+    )
+    tmp_root = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), ".tmp-codeclimate-tests"
+    )
+    os.makedirs(tmp_root, exist_ok=True)
+    tmp = os.path.join(tmp_root, uuid.uuid4().hex)
+    os.makedirs(tmp)
+    try:
+        out_path = os.path.join(tmp, "codeclimate.json")
+        codeclimate_op.generate(sarif_input, out_path, output_multiple_files=False)
+        with open(out_path, "rb") as f_in:
+            return json.load(f_in)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+        try:
+            os.rmdir(tmp_root)
+        except OSError:
+            pass
+
+
+def test_extension_rule_selected_via_tool_component_index():
+    """Reviewer case: extension index 0 must not collide with driver index 0."""
+    sarif_data = {
+        "version": "2.1.0",
+        "$schema": SCHEMA_URI,
+        "runs": [
+            _driver_extension_run(
+                [
+                    _extension_result(
+                        {
+                            "id": "PLUGIN001",
+                            "index": 0,
+                            "toolComponent": {"index": 0},
+                        }
+                    )
+                ]
+            )
+        ],
+    }
+    jsonschema.validate(sarif_data, schema=get_sarif_schema())
+
+    record = _driver_extension_file(sarif_data["runs"][0]["results"]).get_records()[0]
+    assert record["Code"] == "PLUGIN001"
+    assert record["Severity"] == "error"
+
+    issues = _codeclimate_issues_from_run(copy.deepcopy(sarif_data))
+    assert len(issues) == 1
+    assert issues[0]["check_name"] == "PLUGIN001"
+    assert issues[0]["severity"] == "major"
+
+
+def test_extension_rule_with_explicit_level_keeps_level_and_id():
+    """Explicit level wins for severity, rule ID stays the extension's."""
+    result = _extension_result(
+        {"id": "PLUGIN001", "index": 0, "toolComponent": {"index": 0}},
+        level="warning",
+    )
+    record = _driver_extension_file([result]).get_records()[0]
+    assert record["Code"] == "PLUGIN001"
+    assert record["Severity"] == "warning"
+
+    sarif_data = {
+        "version": "2.1.0",
+        "$schema": SCHEMA_URI,
+        "runs": [_driver_extension_run([copy.deepcopy(result)])],
+    }
+    issues = _codeclimate_issues_from_run(sarif_data)
+    assert issues[0]["check_name"] == "PLUGIN001"
+    assert issues[0]["severity"] == "minor"
+
+
+def test_driver_only_control_still_resolves_driver_rule():
+    """No toolComponent: driver rule and its default level are used."""
+    result = _extension_result({"id": "DRIVER001", "index": 0})
+    record = _driver_extension_file([result]).get_records()[0]
+    assert record["Code"] == "DRIVER001"
+    assert record["Severity"] == "note"
+
+    sarif_data = {
+        "version": "2.1.0",
+        "$schema": SCHEMA_URI,
+        "runs": [_driver_extension_run([copy.deepcopy(result)])],
+    }
+    issues = _codeclimate_issues_from_run(sarif_data)
+    assert issues[0]["check_name"] == "DRIVER001"
+    assert issues[0]["severity"] == "info"
+
+
+@pytest.mark.parametrize(
+    "tool_component,expected_code,expected_severity",
+    [
+        ({"guid": EXTENSION_GUID}, "PLUGIN001", "error"),
+        ({"name": EXTENSION_NAME}, "PLUGIN001", "error"),
+        ({"guid": DRIVER_GUID}, "DRIVER001", "note"),
+        ({"name": DRIVER_NAME}, "DRIVER001", "note"),
+    ],
+)
+def test_tool_component_by_guid_or_name(tool_component, expected_code, expected_severity):
+    result = _extension_result(
+        {"id": expected_code, "index": 0, "toolComponent": tool_component}
+    )
+    record = _driver_extension_file([result]).get_records()[0]
+    assert record["Code"] == expected_code
+    assert record["Severity"] == expected_severity
+
+
+@pytest.mark.parametrize(
+    "tool_component",
+    [
+        {"index": 5},  # out-of-range extension index
+        {"index": -1},  # negative extension index
+        {"guid": "00000000-0000-4000-8000-000000000000"},  # unknown guid
+        {"name": "NoSuchComponent"},  # unknown name
+    ],
+)
+def test_unresolvable_tool_component_does_not_fall_back_to_driver(tool_component):
+    """An explicit but unresolvable toolComponent must not borrow the
+    driver's rule at index 0; the referenced id is preserved and severity
+    falls back to the default (warning), never to the driver rule's note."""
+    result = _extension_result(
+        {"id": "PLUGIN001", "index": 0, "toolComponent": tool_component}
+    )
+    record = _driver_extension_file([result]).get_records()[0]
+    assert record["Code"] == "PLUGIN001"
+    assert record["Severity"] == "warning"
+

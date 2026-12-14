@@ -217,14 +217,22 @@ class SarifRun:
     def get_rules_by_id(self, rule_id: str) -> List[Dict]:
         """
         Get the sarif rule for the given ID, if it exists in this run.
+
+        Searches the driver and every extension component, so rules owned
+        by an extension (e.g. those addressed via ``rule.toolComponent``)
+        are found as well; previously only ``tool.driver.rules`` was
+        consulted, which hid extension rules from e.g. HTML help links.
         """
         ret = []
         rule_id = rule_id.strip()
         if not rule_id:
             return ret
-        for rule in self.run_data.get("tool", {}).get("driver", {}).get("rules", []):
-            if rule.get("id", "") == rule_id:
-                ret.append(rule)
+        tool = self.run_data.get("tool", {})
+        components = [tool.get("driver", {})] + list(tool.get("extensions") or [])
+        for component in components:
+            for rule in (component or {}).get("rules", []) or []:
+                if rule.get("id", "") == rule_id:
+                    ret.append(rule)
         return ret
 
     def get_results(self) -> List[Dict]:
