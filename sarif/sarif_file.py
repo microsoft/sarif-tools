@@ -244,7 +244,9 @@ class SarifRun:
         """
         error_id = result["ruleId"]
         tool_name = self.get_tool_name()
-        (file_path, line_number) = sarif_file_utils.read_result_location(result)
+        file_path, line_number = sarif_file_utils.read_result_location(
+            result, self.run_data
+        )
         if not file_path:
             # Result having non-empty location is only a "SHOULD" in the SARIF spec 3.27.12.
             # Some tools such as GCC 13 can output issues with no location.
