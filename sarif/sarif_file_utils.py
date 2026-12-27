@@ -65,11 +65,11 @@ def combine_record_code_and_description(record: dict) -> str:
     return combine_code_and_description(record["Code"], record["Description"])
 
 
-def read_result_location(result) -> Tuple[str, str]:
+def read_result_location(result, run=None) -> Tuple[str, str]:
     """
     Extract the file path and line number strings from the Result.
 
-    Tools store this in different ways, so this function tries a few different JSON locations.
+    Pass the run to resolve artifact locations that specify an index instead of a URI.
     """
     file_path = None
     line_number = None
@@ -80,18 +80,16 @@ def read_result_location(result) -> Tuple[str, str]:
         # SpotBugs has some errors with no line number so deal with them by just leaving it at 1
         line_number = physical_location.get("region", {}).get("startLine", None)
         # For file name, first try the location written by DevSkim
-        file_path = (
-            location.get("physicalLocation", {})
-            .get("address", {})
-            .get("fullyQualifiedName", None)
-        )
+        file_path = physical_location.get("address", {}).get("fullyQualifiedName")
         if not file_path:
             # Next try the physical location written by MobSF and by SpotBugs (for some errors)
-            file_path = (
-                location.get("physicalLocation", {})
-                .get("artifactLocation", {})
-                .get("uri", None)
-            )
+            artifact_location = physical_location.get("artifactLocation", {})
+            file_path = artifact_location.get("uri")
+            if not file_path and run:
+                index = artifact_location.get("index")
+                artifacts = run.get("artifacts", [])
+                if isinstance(index, int) and 0 <= index < len(artifacts):
+                    file_path = artifacts[index].get("location", {}).get("uri")
         if not file_path:
             logical_locations = location.get("logicalLocations", None)
             if logical_locations:
