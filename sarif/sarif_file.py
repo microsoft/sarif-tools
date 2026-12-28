@@ -250,7 +250,7 @@ class SarifRun:
             # Some tools such as GCC 13 can output issues with no location.
             file_path = "-"
         if not line_number:
-            line_number = "1"
+            line_number = 1
 
         if self._path_prefixes_upper:
             file_path_upper = file_path.upper()
