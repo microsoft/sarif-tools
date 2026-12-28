@@ -281,6 +281,33 @@ class TestGeneralFilter:
         assert filtered_results[0]["properties"]["filtered"]["state"] == "included"
         assert "warnings" not in filtered_results[0]["properties"]["filtered"]
 
+    @pytest.mark.parametrize(
+        "pattern,uri,expected",
+        [
+            ("src/c++/main.cpp", "src/c++/main.cpp", True),
+            ("src/c++/*.cpp", "src/c++/main.cpp", True),
+            ("app/(auth)/**", "app/(auth)/a/page.tsx", True),
+            ("pages/[id].tsx", "pages/[id].tsx", True),
+            ("pages/[id].tsx", "pages/i.tsx", False),
+            ("src/main.c", "src/main_c/lib.h", False),
+            ("src/*.js", "src/lib/a.js", False),
+            ("src/**/*.js", "src/lib/sub/a.js", True),
+            ("Test???.js", "tests/Test123.js", True),
+            ("Test???.js", "tests/Test12.js", False),
+            ("/c[+]{2}/", "src/c++/main.cpp", True),
+        ],
+    )
+    def test_filter_results_location_wildcards(self, pattern, uri, expected):
+        general_filter = GeneralFilter()
+        general_filter.init_filter(
+            "test filter", {"check-line-number": False}, [{"location": pattern}], []
+        )
+        result = {
+            "locations": [{"physicalLocation": {"artifactLocation": {"uri": uri}}}]
+        }
+
+        assert bool(general_filter.filter_results([result])) == expected
+
     def test_filter_results_include(self):
         general_filter = GeneralFilter()
         general_filter.init_filter(

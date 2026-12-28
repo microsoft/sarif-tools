@@ -59,9 +59,11 @@ def _convert_glob_to_regex(property_name, property_value_spec):
         last_component = property_name.split(".")[-1]
         if last_component in FIELDS_REGEX_SHORTCUTS:
             shortcuts = FIELDS_REGEX_SHORTCUTS[last_component]
-            regex = re.compile("|".join(map(re.escape, shortcuts.keys())))
+            # Match each wildcard, or else any single character, which is taken literally.
+            regex = re.compile("|".join([*map(re.escape, shortcuts), "."]), re.DOTALL)
             property_value_spec = regex.sub(
-                lambda match: shortcuts[match.group(0)], property_value_spec
+                lambda match: shortcuts.get(match.group(0), re.escape(match.group(0))),
+                property_value_spec,
             )
 
             return f"/{property_value_spec}/"
