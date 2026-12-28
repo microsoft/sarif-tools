@@ -114,3 +114,29 @@ def test_print_diff():
             diff_op.print_diff(new_sarif, old_sarif, file_path, check_level="warning")
             == 0
         )
+
+
+def test_print_diff_with_missing_line(tmp_path):
+    def result(line):
+        location = {"artifactLocation": {"uri": "src/main.py"}}
+        if line is not None:
+            location["region"] = {"startLine": line}
+        return {
+            "ruleId": "D100",
+            "message": {"text": "sample"},
+            "locations": [{"physicalLocation": location}],
+        }
+
+    run = {
+        "tool": {"driver": {"name": "unit test"}},
+        "results": [result(27), result(None), result(4)],
+    }
+    new_sarif = sarif_file.SarifFile(
+        "new.sarif", {"version": "2.1.0", "runs": [run]}, mtime=datetime.datetime.now()
+    )
+    output = tmp_path / "diff.json"
+    diff_op.print_diff(sarif_file.SarifFileSet(), new_sarif, output)
+
+    diff = json.loads(output.read_text(encoding="utf-8"))
+    locations = diff["warning"]["codes"]["D100 sample"]["+@"]
+    assert [location["Line"] for location in locations] == [1, 4, 27]
