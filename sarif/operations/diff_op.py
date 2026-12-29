@@ -126,6 +126,15 @@ def _find_new_occurrences(new_records, old_records):
     ) + sorted(new_occurrences_new_lines, key=_record_to_location_tuple)
 
 
+def _issues_by_code(report, severity: str) -> Dict:
+    return {
+        records[0]["Code"]: (issue_key, records)
+        for issue_key, records in report.get_issues_grouped_by_type_for_severity(
+            severity
+        ).items()
+    }
+
+
 def _calc_diff(
     old_sarif: sarif_file.SarifFileSet, new_sarif: sarif_file.SarifFileSet
 ) -> Dict:
@@ -146,32 +155,27 @@ def _calc_diff(
         else new_report.get_severities()
     )
     for severity in severities:
-        old_histogram = old_report.get_issue_type_histogram_for_severity(severity)
-        new_histogram = new_report.get_issue_type_histogram_for_severity(severity)
+        # Match issue types by code.  The display key also contains the common part of the
+        # descriptions, which can change when occurrences are added or removed.
+        old_issues = _issues_by_code(old_report, severity)
+        new_issues = _issues_by_code(new_report, severity)
         ret[severity] = {"+": 0, "-": 0, "codes": {}}
-        if old_histogram != new_histogram:
-            for issue_key, count in new_histogram.items():
-                old_count = old_histogram.pop(issue_key, 0)
-                if old_count != count:
-                    ret[severity]["codes"][issue_key] = {"<": old_count, ">": count}
-                    if old_count == 0:
-                        ret[severity]["+"] += 1
-                    new_occurrences = _find_new_occurrences(
-                        new_report.get_issues_grouped_by_type_for_severity(
-                            severity
-                        ).get(issue_key, []),
-                        old_report.get_issues_grouped_by_type_for_severity(
-                            severity
-                        ).get(issue_key, []),
-                    )
-                    if new_occurrences:
-                        ret[severity]["codes"][issue_key]["+@"] = [
-                            {"Location": r["Location"], "Line": r["Line"]}
-                            for r in new_occurrences
-                        ]
-            for issue_key, old_count in old_histogram.items():
-                ret[severity]["codes"][issue_key] = {"<": old_count, ">": 0}
-                ret[severity]["-"] += 1
+        for code, (issue_key, new_records) in new_issues.items():
+            old_records = old_issues.pop(code, (None, []))[1]
+            old_count, count = len(old_records), len(new_records)
+            if old_count != count:
+                ret[severity]["codes"][issue_key] = {"<": old_count, ">": count}
+                if old_count == 0:
+                    ret[severity]["+"] += 1
+                new_occurrences = _find_new_occurrences(new_records, old_records)
+                if new_occurrences:
+                    ret[severity]["codes"][issue_key]["+@"] = [
+                        {"Location": r["Location"], "Line": r["Line"]}
+                        for r in new_occurrences
+                    ]
+        for issue_key, old_records in old_issues.values():
+            ret[severity]["codes"][issue_key] = {"<": len(old_records), ">": 0}
+            ret[severity]["-"] += 1
         ret["all"]["+"] += ret[severity]["+"]
         ret["all"]["-"] += ret[severity]["-"]
     return ret
