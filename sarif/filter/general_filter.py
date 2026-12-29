@@ -186,7 +186,9 @@ class GeneralFilter:
             included_stats = {"state": "included", "matchedFilter": []}
 
         if self.apply_exclusion_filter:
-            excluded_stats = self._filter_result(result, self.exclude_filters)
+            excluded_stats = self._filter_result(
+                result, self.exclude_filters, exclusion=True
+            )
             if excluded_stats["matchedFilter"]:
                 self.filter_stats.filtered_out_result_count += 1
                 return
@@ -203,7 +205,12 @@ class GeneralFilter:
 
         filtered_results.append(result)
 
-    def _filter_result(self, result: dict, filters: List[MultiPropertyFilter]) -> dict:
+    def _filter_result(
+        self,
+        result: dict,
+        filters: List[MultiPropertyFilter],
+        exclusion: bool = False,
+    ) -> dict:
         matched_filters = []
         warnings = []
         (_file_path, line_number) = sarif_file_utils.read_result_location(result)
@@ -219,7 +226,8 @@ class GeneralFilter:
                 matched = True
                 for property_filter in mpf.and_terms:
                     if (
-                        property_filter.filter_configuration.get(
+                        not exclusion
+                        and property_filter.filter_configuration.get(
                             "check-line-number", True
                         )
                         and unconvincing_line_number
@@ -237,7 +245,7 @@ class GeneralFilter:
                     else:
                         # property to filter on is not found, or skipped due to invalid line number.
                         # if "default-include" is true, include the "result" with a warning.
-                        if property_filter.filter_configuration.get(
+                        if not exclusion and property_filter.filter_configuration.get(
                             "default-include", True
                         ):
                             warnings.append(
