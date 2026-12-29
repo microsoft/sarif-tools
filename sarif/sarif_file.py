@@ -711,7 +711,7 @@ class SarifFileSet:
 
     def has_blame_info(self) -> bool:
         """Is there (any) blame info in (any of) the SARIF files?"""
-        return any(input_file.has_blame_info() for input_file in self.files)
+        return any(input_file.has_blame_info() for input_file in self)
 
     def any_none(self) -> bool:
         """Are there any records with severity "none"?"""
