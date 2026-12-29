@@ -431,16 +431,25 @@ class SarifFile:
         """
         Get the file name from which this SARIF data was loaded, without extension.
         """
-        file_name = self.get_file_name()
-        return file_name[0 : file_name.index(".")] if "." in file_name else file_name
+        return self._split_file_name()[0]
 
     def get_file_name_extension(self) -> str:
         """
         Get the extension of the file name from which this SARIF data was loaded.
         Initial "." exlcuded.
         """
+        return self._split_file_name()[1]
+
+    def _split_file_name(self):
+        """
+        Split the file name into name and extension, keeping ".sarif.json" together.
+        """
         file_name = self.get_file_name()
-        return file_name[file_name.index(".") + 1 :] if "." in file_name else ""
+        if file_name.lower().endswith(".sarif.json"):
+            split_at = len(file_name) - len(".sarif.json")
+        else:
+            split_at = len(os.path.splitext(file_name)[0])
+        return file_name[:split_at], file_name[split_at + 1 :]
 
     def get_filename_timestamp(self) -> str:
         """
