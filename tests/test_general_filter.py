@@ -397,3 +397,27 @@ class TestGeneralFilter:
         with pytest.raises(IOError) as io_error:
             load_filter_file(file_path)
         assert str(io_error.value) == f"Cannot read filter file {file_path}"
+
+    def test_exclude_keeps_results_the_rule_cannot_be_checked_against(self):
+        gf = GeneralFilter()
+        gf.init_filter("test filter", {}, [], [{"suppression": "inSource"}])
+        no_property = {
+            "ruleId": "no-property",
+            "locations": [{"physicalLocation": {"region": {"startLine": 5}}}],
+        }
+        no_line_number = {"ruleId": "no-line-number"}
+        no_line_number_suppressed = {
+            "ruleId": "no-line-number-suppressed",
+            "suppressions": [{"kind": "inSource"}],
+        }
+        suppressed = {
+            "ruleId": "suppressed",
+            "locations": [{"physicalLocation": {"region": {"startLine": 5}}}],
+            "suppressions": [{"kind": "inSource"}],
+        }
+
+        results = gf.filter_results(
+            [no_property, no_line_number, no_line_number_suppressed, suppressed]
+        )
+
+        assert [r["ruleId"] for r in results] == ["no-property", "no-line-number"]
